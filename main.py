@@ -1,86 +1,91 @@
-#!/usr/bin/env python3
-"""Write the smoke detector's one-line restaurant review.
+"""make.fun bounty entry: "Smoke Detector Restaurant Review".
 
-The review is a single constant. Before anything is written, the program
-checks it against the bounty gate (one line, 1 to 180 characters, plain
-printable ASCII, clean spacing) and then saves it as entry.txt inside the
-directory named by MAKEFUN_OUTPUT_DIR, falling back to /output.
+Bounty slug: u-bryanphan-smoke-detector-restaurant-review-39152b5f
+Entry title: One Star: Charcoal Bruschetta at 7:42
+
+A kitchen smoke detector files a one-line review of a burnt dinner. This
+program validates that review and writes it to
+$MAKEFUN_OUTPUT_DIR/entry.txt (default /output/entry.txt). It uses only the
+standard library, needs no network and is fully deterministic.
 """
 
 import os
 import sys
-import tempfile
-from pathlib import Path
+
+MAX_CHARS = 180
+DEFAULT_OUTPUT_DIR = "/output"
+ENTRY_FILENAME = "entry.txt"
 
 REVIEW = (
     "One star: the garlic bread caught fire under the broiler at 7:42; "
-    "he pulled my battery to silence the review, then served the "
-    "charcoal to his date as bruschetta."
+    "he pulled my battery to silence the review, then served the charcoal "
+    "to his date as bruschetta."
 )
 
-MAX_LENGTH = 180
+
+class EntryError(Exception):
+    """Raised when the entry text breaks a competition rule."""
 
 
-def problems_with(text):
-    """Return every way the candidate line breaks the entry rules."""
-    problems = []
-    if not text:
-        return ["entry must not be empty"]
-    if len(text) > MAX_LENGTH:
-        problems.append(f"entry is {len(text)} characters, limit {MAX_LENGTH}")
+def validate(text):
+    """Check the competition rules: non-empty, single line, <= 180 chars."""
+    if not text or not text.strip():
+        raise EntryError("entry text is empty or only white space")
     if "\n" in text or "\r" in text:
-        problems.append("entry must be a single line")
-    for char in text:
-        if not 32 <= ord(char) <= 126:
-            problems.append(f"character {char!r} is not printable ASCII")
-            break
-    if text != text.strip():
-        problems.append("entry must not start or end with a space")
-    if "  " in text:
-        problems.append("entry must not contain double spaces")
-    return problems
+        raise EntryError("entry text must be a single line")
+    if len(text) > MAX_CHARS:
+        raise EntryError(
+            f"entry text is {len(text)} characters, limit is {MAX_CHARS}"
+        )
+    return text
 
 
-def output_directory():
-    """Resolve where entry.txt belongs."""
-    configured = os.environ.get("MAKEFUN_OUTPUT_DIR", "").strip()
-    return Path(configured) if configured else Path("/output")
+def output_path():
+    """Resolve the entry file path from MAKEFUN_OUTPUT_DIR."""
+    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or DEFAULT_OUTPUT_DIR
+    return os.path.join(out_dir, ENTRY_FILENAME)
 
 
-def write_atomically(directory, text):
-    """Write text plus one trailing newline via a temp file and rename."""
-    directory.mkdir(parents=True, exist_ok=True)
-    target = directory / "entry.txt"
-    handle, temp_name = tempfile.mkstemp(
-        dir=str(directory), prefix=".entry-", suffix=".tmp"
-    )
+def write_entry(text, path):
+    """Atomically write the entry as UTF-8 and verify the bytes on disk.
+
+    The text goes to a staging file in the same directory, is fsynced, and
+    is moved into place with os.replace, so a crash can never leave a
+    truncated entry.txt. The result is read back and compared byte for byte.
+    """
+    payload = text.encode("utf-8")
+    out_dir = os.path.dirname(path) or "."
+    os.makedirs(out_dir, exist_ok=True)
+    staging = path + ".staging"
     try:
-        with os.fdopen(handle, "w", encoding="ascii", newline="\n") as stream:
-            stream.write(text)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.chmod(temp_name, 0o644)
-        os.replace(temp_name, target)
-    except BaseException:
-        try:
-            os.unlink(temp_name)
-        except OSError:
-            pass
-        raise
-    return target
+        with open(staging, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(staging, path)
+    finally:
+        if os.path.exists(staging):
+            os.remove(staging)
+    with open(path, "rb") as handle:
+        written = handle.read()
+    if written != payload:
+        raise EntryError(
+            f"verification failed: wrote {len(written)} bytes, "
+            f"expected {len(payload)}"
+        )
+    return path
 
 
 def main():
-    problems = problems_with(REVIEW)
-    if problems:
-        for problem in problems:
-            print(f"invalid entry: {problem}", file=sys.stderr)
+    try:
+        text = validate(REVIEW)
+        path = write_entry(text, output_path())
+    except (EntryError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
         return 1
-    destination = write_atomically(output_directory(), REVIEW)
-    print(f"wrote {len(REVIEW)} characters to {destination}")
+    print(f"wrote {len(text)} characters to {path}")
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())
